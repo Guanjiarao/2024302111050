@@ -1,0 +1,8 @@
+EXPECT sh>
+SEND crashtest 3
+EXPECT \[crash\] injecting power-off at stage 3
+EXPECT OSLAB1 sid=2024302111050
+EXPECT sh>
+SEND cat crashfile
+EXPECT STAGE-3-COMMITTED
+EXPECT sh>

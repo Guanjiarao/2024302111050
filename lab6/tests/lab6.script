@@ -1,0 +1,7 @@
+EXPECT sh>
+SEND echo hi
+EXPECT T5-3 PASS: argc=2 argv\[0\]=echo aligned
+EXPECT sh>
+SEND fsstress
+EXPECT T1 PASS: concurrent rw \+ link/unlink consistent
+EXPECT sh>

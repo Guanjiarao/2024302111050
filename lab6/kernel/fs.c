@@ -2,7 +2,7 @@
 //
 // 本文件已预置超级块读取（readsb/fsinit）、空闲块位图扫描（balloc/bfree）、
 // 内存 inode 表基础维护（iinit/ialloc/iupdate/iget/idup/ilock/iunlock/readi/writei）及路径分词（skipelem）。
-// 请重点完成以下 5 处核心机制（检索 TODO(lab6-stage4)）：
+// 请重点完成以下 5 处核心机制（检索 IMPLEMENTED(lab6-stage4)）：
 //   1. bmap()      ：直接块（0..11）与一级间接块（12..267）映射及按需分配；
 //   2. itrunc()    ：释放文件的全部直接块、一级间接块内数据块及间接块自身；
 //   3. iput()      ：当 ref == 1 && valid && nlink == 0 时截断并回收磁盘 dinode；
@@ -211,14 +211,25 @@ iunlock(struct inode *ip)
 void
 iput(struct inode *ip)
 {
-  // TODO(lab6-stage4):
+  // IMPLEMENTED(lab6-stage4):
   // 1. 获取 &itable.lock；
   // 2. 若 ip->ref == 1 && ip->valid && ip->nlink == 0（最后一个内存引用且目录硬链接已归零）：
   //    获取 ip->lock（此时无人竞争），释放 &itable.lock，调用 itrunc(ip) 释放全部数据块，
   //    将 ip->type = 0 并调用 iupdate(ip) 写回日志，置 ip->valid = 0，释放 ip->lock 后重取 &itable.lock；
   // 3. 执行 ip->ref-- 并释放 &itable.lock。
-  (void)ip;
-  panic("TODO(lab6): iput");
+  acquire(&itable.lock);
+  if (ip->ref == 1 && ip->valid && ip->nlink == 0) {
+    acquiresleep(&ip->lock);
+    release(&itable.lock);
+    itrunc(ip);
+    ip->type = 0;
+    iupdate(ip);
+    ip->valid = 0;
+    releasesleep(&ip->lock);
+    acquire(&itable.lock);
+  }
+  ip->ref--;
+  release(&itable.lock);
 }
 
 void
@@ -231,32 +242,63 @@ iunlockput(struct inode *ip)
 static uint
 bmap(struct inode *ip, uint bn)
 {
-  // TODO(lab6-stage4):
+  // IMPLEMENTED(lab6-stage4):
   // 将逻辑块号 bn 映射为磁盘物理块号（尚未分配时调用 balloc(ip->dev) 按需分配）：
   // 1. 若 bn < NDIRECT（0..11）：检查 ip->addrs[bn]，为 0 则分配并记录；
   // 2. 若 bn - NDIRECT < NINDIRECT（逻辑块 12..267）：
   //    先确保一级间接块 ip->addrs[NDIRECT] 已分配，再 bread 读取该间接块，
   //    检查 ((uint *)bp->data)[bn - NDIRECT]，若为 0 则分配新数据块、填入槽位并调用 log_write(bp)，
   //    最后 brelse(bp) 返回物理块号。
-  (void)ip;
-  (void)bn;
-  (void)balloc;
-  panic("TODO(lab6): bmap");
+  uint addr;
+  if (bn < NDIRECT) {
+    if ((addr = ip->addrs[bn]) == 0)
+      ip->addrs[bn] = addr = balloc(ip->dev);
+    return addr;
+  }
+  bn -= NDIRECT;
+  if (bn < NINDIRECT) {
+    if ((addr = ip->addrs[NDIRECT]) == 0)
+      ip->addrs[NDIRECT] = addr = balloc(ip->dev);
+    struct buf *bp = bread(ip->dev, addr);
+    uint *a = (uint *)bp->data;
+    if ((addr = a[bn]) == 0) {
+      a[bn] = addr = balloc(ip->dev);
+      log_write(bp);
+    }
+    brelse(bp);
+    return addr;
+  }
+  panic("bmap: out of range");
   return 0;
 }
 
 void
 itrunc(struct inode *ip)
 {
-  // TODO(lab6-stage4):
+  // IMPLEMENTED(lab6-stage4):
   // 释放 ip 的所有数据块并将 ip->size 清零：
   // 1. 遍历 0..NDIRECT-1，若 ip->addrs[i] 非零，调用 bfree(ip->dev, ip->addrs[i]) 并置 0；
   // 2. 若 ip->addrs[NDIRECT] 非零，bread 读取间接块，逐项释放非零数据块，
   //    brelse 后再调用 bfree 释放间接块自身并置 ip->addrs[NDIRECT] = 0；
   // 3. 置 ip->size = 0 并调用 iupdate(ip)。
-  (void)ip;
-  (void)bfree;
-  panic("TODO(lab6): itrunc");
+  for (int i = 0; i < NDIRECT; i++) {
+    if (ip->addrs[i]) {
+      bfree(ip->dev, ip->addrs[i]);
+      ip->addrs[i] = 0;
+    }
+  }
+  if (ip->addrs[NDIRECT]) {
+    struct buf *bp = bread(ip->dev, ip->addrs[NDIRECT]);
+    uint *a = (uint *)bp->data;
+    for (int j = 0; j < NINDIRECT; j++)
+      if (a[j])
+        bfree(ip->dev, a[j]);
+    brelse(bp);
+    bfree(ip->dev, ip->addrs[NDIRECT]);
+    ip->addrs[NDIRECT] = 0;
+  }
+  ip->size = 0;
+  iupdate(ip);
 }
 
 void
@@ -355,29 +397,54 @@ namecmp(const char *s, const char *t)
 struct inode *
 dirlookup(struct inode *dp, char *name, uint *poff)
 {
-  // TODO(lab6-stage4):
+  // IMPLEMENTED(lab6-stage4):
   // 在目录 inode dp（须为 T_DIR）中按 sizeof(struct dirent) 步进遍历 [0, dp->size)：
   // 用 readi 读取每个 dirent；跳过 de.inum == 0 的空槽；
   // 若 namecmp(name, de.name) == 0，记录 *poff（若非空）并返回 iget(dp->dev, de.inum)。
-  (void)dp;
-  (void)name;
-  (void)poff;
-  panic("TODO(lab6): dirlookup");
+  if (dp->type != T_DIR)
+    panic("dirlookup not DIR");
+  struct dirent de;
+  for (uint off = 0; off < dp->size; off += sizeof(de)) {
+    if (readi(dp, 0, (uint64)&de, off, sizeof(de)) != sizeof(de))
+      panic("dirlookup read");
+    if (de.inum == 0)
+      continue;
+    if (namecmp(name, de.name) == 0) {
+      if (poff)
+        *poff = off;
+      return iget(dp->dev, de.inum);
+    }
+  }
   return 0;
 }
 
 int
 dirlink(struct inode *dp, char *name, uint inum)
 {
-  // TODO(lab6-stage4):
+  // IMPLEMENTED(lab6-stage4):
   // 1. 先调用 dirlookup 检查同名项是否已存在（若已存在，iput 后返回 -1）；
   // 2. 遍历目录寻找首个 de.inum == 0 的空闲槽偏移 off（若无空槽则 off 停在 dp->size 追加）；
   // 3. 构造 struct dirent（memset 清零后拷贝至多 DIRSIZ 字节的 name，置 de.inum = inum），调用 writei 写入 dp。
-  (void)dp;
-  (void)name;
-  (void)inum;
-  panic("TODO(lab6): dirlink");
-  return -1;
+  struct inode *ip = dirlookup(dp, name, 0);
+  if (ip) {
+    iput(ip);
+    return -1;
+  }
+  struct dirent de;
+  uint off;
+  for (off = 0; off < dp->size; off += sizeof(de)) {
+    if (readi(dp, 0, (uint64)&de, off, sizeof(de)) != sizeof(de))
+      panic("dirlink read");
+    if (de.inum == 0)
+      break;
+  }
+  memset(&de, 0, sizeof(de));
+  de.inum = inum;
+  uint n = strlen(name);
+  if (n > DIRSIZ)
+    n = DIRSIZ;
+  memmove(de.name, name, n);
+  return writei(dp, 0, (uint64)&de, off, sizeof(de)) == sizeof(de) ? 0 : -1;
 }
 
 static char *
@@ -405,7 +472,7 @@ skipelem(char *path, char *name)
 static struct inode *
 namex(char *path, int nameiparent, char *name)
 {
-  // TODO(lab6-stage4):
+  // IMPLEMENTED(lab6-stage4):
   // 逐级解析路径 path：
   // 1. 起点选择：若 *path == '/'（或当前进程 cwd 尚未初始化），起点 ip = iget(ROOTDEV, ROOTINO)；
   //    否则起点 ip = idup(myproc()->cwd)。
@@ -415,12 +482,35 @@ namex(char *path, int nameiparent, char *name)
   //    - 调用 next = dirlookup(ip, name, 0)，若为 0 则 iunlockput(ip) 返回 0；
   //    - 执行 iunlockput(ip)，令 ip = next 继续下一级。
   // 3. 循环结束后若 nameiparent != 0（如对 "/" 求父目录），iput(ip) 并返回 0；否则返回 ip。
-  (void)path;
-  (void)nameiparent;
-  (void)name;
-  (void)skipelem;
-  panic("TODO(lab6): namex");
-  return 0;
+  struct proc *p = myproc();
+  struct inode *ip;
+  if (*path == '/' || p->cwd == 0)
+    ip = iget(ROOTDEV, ROOTINO);
+  else
+    ip = idup(p->cwd);
+  while ((path = skipelem(path, name)) != 0) {
+    ilock(ip);
+    if (ip->type != T_DIR) {
+      iunlockput(ip);
+      return 0;
+    }
+    if (nameiparent && *path == '\0') {
+      iunlock(ip);
+      return ip;
+    }
+    struct inode *next = dirlookup(ip, name, 0);
+    if (next == 0) {
+      iunlockput(ip);
+      return 0;
+    }
+    iunlockput(ip);
+    ip = next;
+  }
+  if (nameiparent) {
+    iput(ip);
+    return 0;
+  }
+  return ip;
 }
 
 struct inode *

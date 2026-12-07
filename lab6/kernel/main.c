@@ -25,6 +25,11 @@ main(void)
   plicinit();
   plicinithart();
 
+  binit();
+  iinit();
+  fileinit();
+  virtio_disk_init();
+
   if (procinit() < 0)
     panic("cannot load sh");
 

@@ -1,0 +1,4 @@
+EXPECT sh>
+SEND fstest
+EXPECT FSTEST PASS: files, links, indirect blocks, paths
+EXPECT sh>

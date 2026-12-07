@@ -30,6 +30,12 @@ int main(void) {
   while (1) {
     printf("sh> ");
     gets(buf, sizeof(buf));
+    for (int i = 0; buf[i]; i++) {
+      if (buf[i] == '\n' || buf[i] == '\r') {
+        buf[i] = '\0';
+        break;
+      }
+    }
     if (buf[0] == '\0')          /* 空行/EOF */
       continue;
 

@@ -13,7 +13,7 @@ struct cpu;
 #define SPINLOCK_STRUCT_DEFINED
 struct spinlock {
   volatile uint locked;
-  char *name;
+  const char *name;
   struct cpu *cpu;                // 当前持有该锁的 CPU
 };
 #endif

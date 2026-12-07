@@ -3,6 +3,7 @@
 
 #include "types.h"
 #include "spinlock.h"
+#include "param.h"
 
 struct context {
   uint64 ra;
@@ -53,6 +54,8 @@ struct proc {
   uint64 guard_va;
   uint64 stack_base;
   uint64 kstack;
+  struct file *ofile[NOFILE];
+  struct inode *cwd;
   struct context context;
 };
 

@@ -1,60 +1,54 @@
-# Lab5 系统调用与写时复制 fork
+# Lab 6 文件系统、WAL 与崩溃一致性
 
-- 学号：2024302111050
-- `LAB5_REFCNT_SCHEME = 2`：全局引用计数作为回收依据，并分析页表反向扫描方案
-- `LAB5_KILL_SEMANTICS = 0`：已标记终止的进程不再执行 COW 复制
-- `LAB5_COW_BUDGET = 234`：单进程达到预算时告警一次并继续运行
+学号：2024302111050
 
-## 实现内容
+个性化参数：CLOCK 块缓存替换策略、10 个缓存槽、34 个日志数据块；缓存与日志协同上限 `LOG_PIN_CAP=7`。
 
-本实验在 `lab4-submit` 基线上完成：
+## 实现范围
 
-1. 物理页引用计数、归零回收和共享页统计；
-2. `fork` 只读共享、写缺页分离和 `refcnt == 1` 原地恢复；
-3. `copyout` 对 COW 页的透明写入；
-4. `pmc(0)` 累计实际 COW 复制次数，`pmc(1)` 统计当前共享物理页；
-5. `exec(name, argv)` 的参数提取、用户栈装配、NULL 哨兵和 16 字节对齐；
-6. COW 双核临界区串行化、分配失败回滚及单进程复制预算降级；
-7. 课程测试、前序回归和综合自测 `cowtest`。
+- VirtIO 块设备 MMIO/PLIC 接线、睡眠锁和严格 10 槽 CLOCK 块缓存；
+- 脏块写回、缓存单例保证、`bpin/bunpin` 事务固定；
+- WAL 四步提交、重复写吸收、启动重放和 Stage 0–5 断电注入；
+- inode、直接与一级间接块、目录、逐级路径解析和延迟回收；
+- 文件描述符及 open/read/write/close/fstat/dup/link/unlink/mkdir/chdir/mknod；
+- 从 `fs.img` 动态加载 ELF，保留 Lab 5 的 COW、argv 与调度功能；
+- 内核缓存/日志自测、用户态 `fstest`、`fsstress` 和前序实验回归。
+
+设计说明见 `doc/lab6/design-notes.md`，六阶段实测矩阵见 `doc/lab6/crashmap.md`。
 
 ## 构建与运行
 
-在 WSL Ubuntu 中执行：
+在带 RISC-V GCC、QEMU 和 GNU Make 的 WSL 环境中：
 
 ```sh
-cd /mnt/d/操作系统实践/lab5
 make clean
-make
+make -j4 kernel/kernel fs.img
 make qemu
 ```
 
-退出 QEMU：按 `Ctrl-A`，再按 `X`。
+进入 `sh>` 后可运行：
 
-## 自动测试
-
-```sh
-python3 tools/inject_uart.py --tree . --script tests/lab5.script \
-  --expect-timeout 30
-python3 tools/inject_uart.py --tree . --script tests/lab4.script \
-  --expect-timeout 30
-python3 tools/inject_uart.py --tree . --script tests/mlfq.script \
-  --expect-timeout 30
+```text
+fstest
+fsstress
+echo hi
+crashtest 3
 ```
 
-`tests/lab5.script` 验证以下判据：
+断电测试会热复位 QEMU；系统重新进入 `sh>` 后执行 `cat crashfile` 检查恢复内容。
 
-- `cowpair`：`copies delta = 2`，父子数据隔离；
-- `zerocopy`：本次实测 `delta = 1`，且要求始终不超过 2；
-- `echo hi`：`argc = 2`、`argv[argc] = NULL`、`argv` 16 字节对齐；
-- `bench`、`memcap`：调度与物理页回收回归通过；
-- `cowtest`：多子进程、只读页非法写、非法 `argv`、参数数量边界和预算降级全部通过。
-
-## 标签与归档
-
-- `lab5-start`：Lab4 基线与 Lab5 v2 增量包合并完成；
-- `lab5-submit`：最终实现与测试说明；
-- 归档命令：
+## 自动化验证
 
 ```sh
-git archive --format=zip -o 提交-lab5-2024302111050.zip lab5-submit
+python3 tools/inject_uart.py --tree . --script tests/lab6.script --expect-timeout 45
+python3 tools/inject_uart.py --tree . --script tests/fstest.script --expect-timeout 45
+python3 tools/inject_uart.py --tree . --script tests/lab5.script --expect-timeout 45
+python3 tools/inject_uart.py --tree . --script tests/lab3-focused.script --expect-timeout 45
+python3 tools/inject_uart.py --tree . --script tests/crash-stage.script --expect-timeout 30
+```
+
+最终标签：`lab6-submit`。归档命令：
+
+```sh
+git archive --format=zip -o 提交-lab6-2024302111050.zip lab6-submit
 ```

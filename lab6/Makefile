@@ -11,12 +11,13 @@ QEMU = qemu-system-riscv64
 UPROGS = sh hi spin badecall bufstorm badaccess memcap dumppt copyedge guardtest \
 	 bench lottery_test stride_test alt mlfq_test
 UPROGS += zerocopy cowpair echo cowtest
-UPROGS += fsstress cat crashtest
+UPROGS += fsstress cat crashtest fstest
 OBJS = kernel/entry.o kernel/start.o kernel/console.o kernel/uart.o \
        kernel/printf.o kernel/main.o kernel/plic.o kernel/kernelvec.o \
        kernel/trampoline.o kernel/trap.o kernel/proc.o kernel/spinlock.o \
-       kernel/swtch.o kernel/syscall.o \
-       kernel/kalloc.o kernel/vm.o kernel/userimg.o
+       kernel/swtch.o kernel/syscall.o kernel/sysfile.o kernel/string.o \
+       kernel/kalloc.o kernel/vm.o kernel/sleeplock.o kernel/bio.o \
+       kernel/virtio_disk.o kernel/log.o kernel/fs.o kernel/file.o kernel/crash.o
 
 kernel/kernel: $(OBJS) kernel/kernel.ld
 	$(LD) -T kernel/kernel.ld -o $@ $(OBJS)
@@ -34,14 +35,28 @@ user-flat/user.ld: user/user.ld
 	mkdir -p user-flat
 	awk '{ if ($$0 ~ /^[[:space:]]*\.data[[:space:]]*:/) { print "  . = ALIGN(0x1000);"; print "  __user_text_end = .;"; print "  __user_data_start = .;" } print }' $< > $@
 
-user-flat/%.bin: user/%.c user/user.h user/ulib.c user/printf.c user/usys.S user-flat/user.ld user/common.c user/common.h
+USERLIB = user-flat/ulib.o user-flat/printf.o user-flat/usys.o user-flat/common.o
+
+user-flat/ulib.o: user/ulib.c user/user.h
 	mkdir -p user-flat
-	$(CC) $(UFLAGS) -Iuser -c user/ulib.c -o user-flat/ulib.o
-	$(CC) $(UFLAGS) -Iuser -c user/printf.c -o user-flat/printf.o
-	$(CC) $(UFLAGS) -Iuser -c user/usys.S -o user-flat/usys.o
-	$(CC) $(UFLAGS) -Iuser -c user/common.c -o user-flat/common.o
+	$(CC) $(UFLAGS) -Iuser -c $< -o $@
+
+user-flat/printf.o: user/printf.c user/user.h
+	mkdir -p user-flat
+	$(CC) $(UFLAGS) -Iuser -c $< -o $@
+
+user-flat/usys.o: user/usys.S kernel/syscall.h
+	mkdir -p user-flat
+	$(CC) $(UFLAGS) -Iuser -c $< -o $@
+
+user-flat/common.o: user/common.c user/common.h user/user.h
+	mkdir -p user-flat
+	$(CC) $(UFLAGS) -Iuser -c $< -o $@
+
+user-flat/%.bin: user/%.c user/user.h $(USERLIB) user-flat/user.ld
+	mkdir -p user-flat
 	$(CC) $(UFLAGS) -Iuser -c $< -o user-flat/$*.o
-	$(LD) --no-relax -T user-flat/user.ld -o user-flat/$*.elf user-flat/$*.o user-flat/common.o user-flat/ulib.o user-flat/printf.o user-flat/usys.o
+	$(LD) --no-relax -T user-flat/user.ld -o user-flat/$*.elf user-flat/$*.o $(USERLIB)
 	$(OBJCOPY) -O binary user-flat/$*.elf $@
 
 user/badecall.c: tests/badecall.c

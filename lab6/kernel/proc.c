@@ -5,6 +5,9 @@
 #include "param.h"
 #include "proc.h"
 #include "defs.h"
+#include "elf.h"
+#include "fs.h"
+#include "file.h"
 
 struct spinlock wait_lock;
 struct spinlock tickslock;
@@ -16,16 +19,6 @@ static struct proc *initproc;
 static int nextpid = 1;
 static int rr_idx = -1;
 
-struct uprog {
-  uint64 start;
-  uint64 end;
-  uint64 memsz;
-  uint64 text_end;
-  uint64 data_start;
-  char name[];
-};
-
-extern char _uprog_table[];
 extern char trampoline[];
 
 static void
@@ -34,38 +27,6 @@ memzero(void *dst, uint64 n)
   uchar *p = dst;
   while (n--)
     *p++ = 0;
-}
-
-static void
-memcopy(void *dst, const void *src, uint64 n)
-{
-  uchar *d = dst;
-  const uchar *s = src;
-  while (n--)
-    *d++ = *s++;
-}
-
-static int
-nameeq(const char *a, const char *b)
-{
-  while (*a && *a == *b) { a++; b++; }
-  return *b == 0 && (*a == 0 || (*a == '\n' && a[1] == 0) ||
-                     (*a == '\r' && a[1] == 0));
-}
-
-static struct uprog *
-findprog(const char *name)
-{
-  struct uprog *p = (struct uprog *)_uprog_table;
-  while (p->start) {
-    if (nameeq(name, p->name))
-      return p;
-    uint64 next = (uint64)p->name;
-    while (*(char *)next)
-      next++;
-    p = (struct uprog *)((next + 8) & ~7L);
-  }
-  return 0;
 }
 
 static uint64 *
@@ -112,6 +73,9 @@ freeproc(struct proc *p)
   p->guard_va = 0;
   p->stack_base = 0;
   p->kstack = 0;
+  for (int i = 0; i < NOFILE; i++)
+    p->ofile[i] = 0;
+  p->cwd = 0;
   memzero(&p->context, sizeof(p->context));
 }
 
@@ -144,6 +108,9 @@ allocproc(void)
   p->heap_base = 0;
   p->guard_va = 0;
   p->stack_base = 0;
+  for (int i = 0; i < NOFILE; i++)
+    p->ofile[i] = 0;
+  p->cwd = 0;
   p->kstack = (uint64)kalloc();
   if (!p->kstack)
     goto bad;
@@ -164,41 +131,15 @@ bad:
   return 0;
 }
 
-static int
-load_image(uint64 *pagetable, struct uprog *u)
-{
-  uint64 filesz = u->end - u->start;
-  if (u->end < u->start || u->text_end != u->data_start ||
-      (u->data_start & (PGSIZE - 1)) || u->data_start > u->memsz ||
-      filesz > u->memsz || u->memsz >= TRAPFRAME - 2 * PGSIZE)
-    return -1;
-  if (uvmalloc(pagetable, 0, u->data_start,
-               PTE_R | PTE_X | PTE_U) < 0 ||
-      uvmalloc(pagetable, u->data_start, u->memsz,
-               PTE_R | PTE_W | PTE_U) < 0)
-    return -1;
-  for (uint64 off = 0; off < filesz;) {
-    uint64 va = off;
-    pte_t *pte = walk(pagetable, va, 0);
-    if (!pte || !(*pte & PTE_V))
-      return -1;
-    uint64 n = PGSIZE - (va & (PGSIZE - 1));
-    if (n > filesz - off)
-      n = filesz - off;
-    memcopy((void *)(PTE2PA(*pte) + (va & (PGSIZE - 1))),
-            (void *)(u->start + off), n);
-    off += n;
-  }
-  return 0;
-}
-
 int
 proc_exec(const char *name, char *const argv[])
 {
-  struct uprog *u = findprog(name);
-  if (!u)
-    return -1;
   struct proc *p = myproc();
+  struct inode *ip = 0;
+  struct elfhdr elf;
+  struct proghdr ph;
+  uint64 sz = 0;
+  int in_tx = 0;
   struct trapframe *newtf = kalloc();
   if (!newtf)
     return -1;
@@ -207,11 +148,46 @@ proc_exec(const char *name, char *const argv[])
     kfree(newtf);
     return -1;
   }
-  if (load_image(newpt, u) < 0) {
+  begin_op();
+  in_tx = 1;
+  if ((ip = namei((char *)name)) == 0)
     goto bad;
+  ilock(ip);
+  if (readi(ip, 0, (uint64)&elf, 0, sizeof(elf)) != sizeof(elf) ||
+      elf.magic != ELF_MAGIC)
+    goto bad;
+  for (int i = 0; i < elf.phnum; i++) {
+    uint64 off = elf.phoff + (uint64)i * sizeof(ph);
+    if (off < elf.phoff || readi(ip, 0, (uint64)&ph, off, sizeof(ph)) != sizeof(ph))
+      goto bad;
+    if (ph.type != ELF_PROG_LOAD)
+      continue;
+    if (ph.memsz < ph.filesz || ph.vaddr + ph.memsz < ph.vaddr ||
+        (ph.vaddr % PGSIZE) != 0 || ph.vaddr + ph.memsz >= TRAPFRAME)
+      goto bad;
+    int perm = PTE_U;
+    if (ph.flags & ELF_PROG_FLAG_READ) perm |= PTE_R;
+    if (ph.flags & ELF_PROG_FLAG_WRITE) perm |= PTE_W;
+    if (ph.flags & ELF_PROG_FLAG_EXEC) perm |= PTE_X;
+    uint64 end = ph.vaddr + ph.memsz;
+    if (uvmalloc(newpt, sz, end, perm) < 0)
+      goto bad;
+    sz = end;
+    for (uint64 pos = 0; pos < ph.filesz; pos += PGSIZE) {
+      uint64 n = ph.filesz - pos;
+      if (n > PGSIZE) n = PGSIZE;
+      pte_t *pte = walk(newpt, ph.vaddr + pos, 0);
+      if (!pte || !(*pte & PTE_V) ||
+          readi(ip, 0, PTE2PA(*pte), ph.off + pos, n) != (int)n)
+        goto bad;
+    }
   }
+  iunlockput(ip);
+  ip = 0;
+  end_op();
+  in_tx = 0;
 
-  uint64 image_end = PGROUNDUP(u->memsz);
+  uint64 image_end = PGROUNDUP(sz);
   uint64 guard_va = image_end;
   uint64 stack_base = guard_va + LAB3_GUARD_PAGES * PGSIZE;
   uint64 new_sz = stack_base + PGSIZE;
@@ -258,7 +234,7 @@ proc_exec(const char *name, char *const argv[])
   p->guard_va = guard_va;
   p->stack_base = stack_base;
   memzero(p->trapframe, sizeof(*p->trapframe));
-  p->trapframe->epc = 0;
+  p->trapframe->epc = elf.entry;
   p->trapframe->sp = sp;
   p->trapframe->a1 = sp;
   if (oldpt)
@@ -268,6 +244,10 @@ proc_exec(const char *name, char *const argv[])
   return argc;
 
 bad:
+  if (ip)
+    iunlockput(ip);
+  if (in_tx)
+    end_op();
   uvmfree(newpt);
   kfree(newtf);
   return -1;
@@ -288,16 +268,6 @@ procinit(void)
   if (!p)
     return -1;
   initproc = p;
-  mycpu()->proc = p;
-  char *init_argv[] = { "sh", 0 };
-  if (proc_exec("sh", init_argv) < 0) {
-    mycpu()->proc = 0;
-    freeproc(p);
-    release(&p->lock);
-    return -1;
-  }
-  mycpu()->proc = 0;
-  dump_pagetable(p->pagetable);
   p->state = RUNNABLE;
   proc_ready = 1;
   release(&p->lock);
@@ -416,6 +386,32 @@ forkret(void)
 {
   struct proc *p = myproc();
   release(&p->lock);
+  static int first = 1;
+  if (first) {
+    first = 0;
+    intr_on();
+    fsinit(ROOTDEV);
+    bio_selftest();
+    log_selftest();
+    p->cwd = namei("/");
+    struct file *in = filealloc();
+    struct file *out = filealloc();
+    if (!p->cwd || !in || !out)
+      panic("first files");
+    in->type = FD_DEVICE;
+    in->major = CONSOLE;
+    in->readable = 1;
+    p->ofile[0] = in;
+    out->type = FD_DEVICE;
+    out->major = CONSOLE;
+    out->writable = 1;
+    p->ofile[1] = out;
+    p->ofile[2] = filedup(out);
+    char *argv[] = { "sh", 0 };
+    if (proc_exec("/sh", argv) < 0)
+      panic("cannot load /sh");
+    dump_pagetable(p->pagetable);
+  }
   userenter();
 }
 
@@ -442,6 +438,11 @@ proc_fork(void)
   *child->trapframe = *parent->trapframe;
   child->trapframe->a0 = 0;
   child->parent = parent;
+  for (int i = 0; i < NOFILE; i++)
+    if (parent->ofile[i])
+      child->ofile[i] = filedup(parent->ofile[i]);
+  if (parent->cwd)
+    child->cwd = idup(parent->cwd);
   child->mlfq_level = MLFQ_HIGH;
   child->state = RUNNABLE;
   int pid = child->pid;
@@ -456,6 +457,20 @@ proc_exit(int status)
   struct proc *p = myproc();
   if (p == initproc)
     panic("init exited");
+
+  for (int fd = 0; fd < NOFILE; fd++) {
+    if (p->ofile[fd]) {
+      struct file *f = p->ofile[fd];
+      p->ofile[fd] = 0;
+      fileclose(f);
+    }
+  }
+  begin_op();
+  if (p->cwd) {
+    iput(p->cwd);
+    p->cwd = 0;
+  }
+  end_op();
 
   acquire(&wait_lock);
   for (struct proc *child = procs; child < &procs[NPROC]; child++) {

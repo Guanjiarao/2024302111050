@@ -13,17 +13,26 @@ static uint64 argraw(int n)
   uint64 args[] = { t->a0, t->a1, t->a2, t->a3, t->a4, t->a5 };
   return n >= 0 && n < 6 ? args[n] : 0;
 }
+int argint(int n) { return (int)argraw(n); }
+uint64 argaddr(int n) { return argraw(n); }
+int argstr(int n, char *buf, int max)
+{
+  return copyinstr(myproc()->pagetable, buf, argraw(n), max);
+}
 static uint64 sys_fork(void) { return proc_fork(); }
 static uint64 sys_exit(void) { proc_exit((int)argraw(0)); }
 static uint64 sys_wait(void) { return proc_wait(argraw(0)); }
-static uint64 sys_read(void) {
-  if ((int)argraw(0) != 0) return -1;
-  return consoleread(argraw(1), (int)argraw(2));
-}
-static uint64 sys_write(void) {
-  if ((int)argraw(0) != 1 && (int)argraw(0) != 2) return -1;
-  return consolewrite(argraw(1), (int)argraw(2));
-}
+extern uint64 sys_read(void);
+extern uint64 sys_write(void);
+extern uint64 sys_open(void);
+extern uint64 sys_close(void);
+extern uint64 sys_fstat(void);
+extern uint64 sys_dup(void);
+extern uint64 sys_link(void);
+extern uint64 sys_unlink(void);
+extern uint64 sys_mkdir(void);
+extern uint64 sys_chdir(void);
+extern uint64 sys_mknod(void);
 static uint64 sys_exec(void) {
   char name[64];
   if (copyinstr(myproc()->pagetable, name, argraw(0), sizeof(name)) < 0)
@@ -130,6 +139,16 @@ void syscall(void)
   case SYS_time_rdtime: ret = sys_time_rdtime(); break;
   case SYS_setickets: ret = sys_setickets(); break;
   case SYS_pmc: ret = sys_pmc(); break;
+  case SYS_open: ret = sys_open(); break;
+  case SYS_close: ret = sys_close(); break;
+  case SYS_fstat: ret = sys_fstat(); break;
+  case SYS_dup: ret = sys_dup(); break;
+  case SYS_link: ret = sys_link(); break;
+  case SYS_unlink: ret = sys_unlink(); break;
+  case SYS_mkdir: ret = sys_mkdir(); break;
+  case SYS_chdir: ret = sys_chdir(); break;
+  case SYS_mknod: ret = sys_mknod(); break;
+  case SYS_crash_at: ret = sys_crash_at(); break;
   // 未实现或非法的调用号只返回 -1，不允许用户错误导致内核 panic。
   default: ret = -1; break;
   }
