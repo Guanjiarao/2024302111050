@@ -1,0 +1,8 @@
+fs.img
+mkfs/mkfs
+kernel/*.o
+kernel/kernel
+kernel/userimg.S
+user/_*
+user/usys.S
+user-flat/
